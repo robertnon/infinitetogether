@@ -57,7 +57,7 @@ namespace
 namespace Coop
 {
 constexpr uint32_t Magique = 0x50434942;  // "BICP"
-constexpr uint32_t VersionPaquet = 34;  // 34: host-authoritative world/story sync (#3), epochs, client intent forwarding
+constexpr uint32_t VersionPaquet = 35;  // 35: arme de la marionnette identifiée par le nom court de son archétype (v34 : chemin complet)
 constexpr double PeriodeEnvoi = 1.0 / 30.0;
 constexpr double Silence = 2.0;           // plus de paquet depuis ce délai : la marionnette reste où elle est
 
@@ -310,7 +310,16 @@ void Noter(const char* Format, ...)
     va_start(A, Format);
     vfprintf(Journal, Format, A);
     va_end(A);
-    fflush(Journal);
+    // fflush à chaque ligne = un appel disque par message de journal : micro-saccades en jeu (le journal est
+    // écrit depuis le fil du jeu). On vide au plus deux fois par seconde ; le journal reste exploitable en cas
+    // de plantage, à 0,5 s de lignes près.
+    static DWORD DernierFlush = 0;
+    const DWORD T = GetTickCount();
+    if (T - DernierFlush >= 500)
+    {
+        DernierFlush = T;
+        fflush(Journal);
+    }
 }
 
 double Heure()
@@ -345,7 +354,16 @@ uintptr_t Monde()
 std::string NomDuMonde()
 {
     const uintptr_t W = Monde();
-    return W ? Nom(A<uintptr_t>(W + OfsOuter)) : "";
+    // Mis en cache par monde : le nom ne change pas pour un monde donné, et cette fonction est appelée à chaque
+    // image (empreinte du monde dans Envoyer, EnLigneActif...) : reconstruire la chaîne à chaque fois coûtait cher.
+    static uintptr_t MondeCache = 0;
+    static std::string NomCache;
+    if (W != MondeCache)
+    {
+        MondeCache = W;
+        NomCache = W ? Nom(A<uintptr_t>(W + OfsOuter)) : "";
+    }
+    return NomCache;
 }
 
 inline bool EnLigneActif(double Maintenant)
@@ -662,7 +680,10 @@ void SuivreArmeLocale(uintptr_t Pion)
     {
         ArmeEnMain = W;
         const uintptr_t Modele = W ? LireObjet(W, "ThirdPersonModelDefinitionArchetype") : 0;
-        ArmeLocale = Modele ? Empreinte(Chemin(Modele)) : 0;
+        // Nom court de l'archétype (Repeater_TPModel, Pistol_TPModel...) : stable d'une copie à l'autre, alors que le
+        // chemin complet dépend de la chaîne d'outers (paquet/groupe), qui peut différer et faire rater la recherche
+        // du modèle chez le partenaire (la marionnette gardait alors l'arme précédente : mitrailleuse vue en pistolet).
+        ArmeLocale = Modele ? Empreinte(Nom(Modele)) : 0;
         const uintptr_t Gab = W ? LireObjet(W, "ObjectArchetype") : 0;
         ArmeGabaritLocale = Gab ? Empreinte(Chemin(Gab)) : 0;
         DernierTirLocal = W ? LireFloat(W, "LastFiredTime") : -1;
@@ -2441,7 +2462,16 @@ void MontrerArme(uintptr_t PC, double Maintenant)
         return;
     const uintptr_t Modele = Voulue ? TrouverModeleArme(Voulue, Maintenant) : 0;
     if (Voulue && !Modele)
+    {
+        // Noté une fois par arme : sinon la marionnette garde l'ancienne et l'on ne sait pas pourquoi (voir coop.log).
+        static uint32_t DerniereArmeManquante = 0;
+        if (Voulue != DerniereArmeManquante)
+        {
+            DerniereArmeManquante = Voulue;
+            Noter("coop: partner weapon model 0x%08x not found here (keeping previous weapon)\n", Voulue);
+        }
         return;  // modèle pas chargé ici (pour l'instant) : l'ancienne arme reste
+    }
     // Destroy rend False sur ces modèles (l'ancien pistolet flottait en l'air au passage à la mitrailleuse) : chaque
     // modèle créé est gardé, caché quand une autre arme est en main, et resservi
     auto Montrer = [](uintptr_t Acteur, bool Visible) {
@@ -8480,12 +8510,21 @@ void ScannerRessources(double Maintenant)
                 EmpreinteAction(O);
             }
         }
-        if (((Cat & MasqueArmeTP) && Arch) || (Cat & MasqueArmeFP) || ((Cat & MasqueArme) && Arch) ||
+        if ((Cat & MasqueArmeTP) || (Cat & MasqueArmeFP) || ((Cat & MasqueArme) && Arch) ||
             (Cat & MasqueParticule) || ((Cat & MasqueProj) && Arch))
         {
             const uint32_t H = Empreinte(Chemin(O));
-            if ((Cat & MasqueArmeTP) && Arch)
-                ModelesArmes[H] = O;
+            if (Cat & MasqueArmeTP)
+            {
+                // Indexé par le nom court de l'archétype, comme l'envoyeur (voir SuivreArmeLocale) ; un archétype
+                // l'emporte sur une instance de même nom, et on indexe aussi les modèles sans drapeau d'archétype.
+                const uint32_t HNom = Empreinte(Nom(O));
+                const auto It = ModelesArmes.find(HNom);
+                if (It == ModelesArmes.end())
+                    ModelesArmes[HNom] = O;
+                else if (Arch && !(A<unsigned>(It->second + OfsDrapeaux) & RF_ArchetypeObject))
+                    It->second = O;
+            }
             if (Cat & MasqueArmeFP)
                 ModelesVigueurs[H] = O;
             if ((Cat & MasqueArme) && Arch)
@@ -8807,7 +8846,7 @@ void ArreterReseau()
     SaltsSyncInitialises = false;
     Ennemis.clear();
     Autorites.clear();
-    Histoire::ReinitialiserSession();
+    Histoire::ReinitialiserSession(false);  // notre flux repart ; celui du partenaire continue s'il n'a pas relancé
     Ranger_Protege(Marionnette);
     Ranger_Protege(ActeurArme);
     Ranger_Protege(ActeurMainGauche);
@@ -8934,7 +8973,7 @@ void Tick()
         PauserNom[0] = '\0';
         PurgerPartenaire(PC, Maintenant);
         RepartirEnnemis(Maintenant);
-        Histoire::ReinitialiserSession();
+        Histoire::ReinitialiserSession(true);  // le partenaire a relancé son jeu : sa numérotation repart de 1
         VigueursDistantes.clear();
         SaltsSyncInitialises = false;
         ViePartenaire = VieMaxPartenaire = BouclierPartenaire = BouclierMaxPartenaire = 0.0f;

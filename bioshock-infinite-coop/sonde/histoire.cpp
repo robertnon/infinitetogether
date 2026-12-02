@@ -230,6 +230,11 @@ uint32_t ProchainSeqEnvoi = 0;
 uint32_t DernierAckRecu = 0;
 uint32_t DernierSeqApplique = 0;
 uint32_t DernierAckEnvoye = 0;
+uint32_t EpochHoteVu = 0;            // client : dernier epoch vu dans un paquet de l'hôte (0 : jamais)
+uint32_t EpochEnvoi = 1;             // epoch de notre propre flux (envoyé par le client, changé à chaque remise à zéro)
+uint32_t EpochClientVu = 0;          // hôte : dernier epoch de flux vu dans un paquet du client (0 : jamais)
+double HeureTrou = 0.0;             // heure où l'on attend pour la première fois un numéro qui manque (0 : aucun trou)
+bool JournalDeborde = false;        // le journal a débordé (noté une fois), remis à faux quand un acquittement arrive
 std::deque<EntreeEvenement> JournalEnvoi;
 std::unordered_map<uint32_t, EntreeEvenement> AttenteRecus;
 std::unordered_map<uint32_t, double> AntiRebondEvenement;  // clé = (Genre<<24)^Id -> heure
@@ -388,30 +393,64 @@ struct EtatVote
     double CommitJusqua = 0.0;
 } Vote;
 
-void ReinitialiserSession()
+// Files d'événements : vidées à chaque changement de monde ou de session.
+void ReinitialiserFlux()
 {
-    ProchainSeqEnvoi = 0;
-    DernierAckRecu = 0;
-    DernierSeqApplique = 0;
-    DernierAckEnvoye = 0;
     JournalEnvoi.clear();
     AttenteRecus.clear();
     AntiRebondEvenement.clear();
     SeqBloqueEcho.clear();
+    HeureTrou = 0.0;
+}
+
+// Barrière, vote et état du monde reçu : ce qui ne vaut plus après un changement de monde ou de session.
+void ReinitialiserEtat()
+{
     EtatHoteRecu.clear();
     Barriere = EtatBarriere{};
     BarriereHudActive = false;
     Vote = EtatVote{};
     VoteHudActive = false;
     DemandeVoteMoi = 0;
-    EpochHistoire = FaitFoi() ? (std::max)(1u, EpochHistoire) : 0u;
+}
+
+// Nouvelle session. Ce qu'on envoie repart de 1 avec un nouvel epoch, que le partenaire voit et qui lui fait remettre
+// à zéro ce qu'il reçoit de nous (sinon il ignorerait nos événements, numéros trop petits pour lui, et le flux
+// resterait bloqué). `PartenaireRelance` : le partenaire a relancé son jeu, sa numérotation repart de 1 elle aussi.
+// Sinon (réseau arrêté puis relancé depuis le menu) : ce qu'on reçoit de lui continue comme avant.
+void ReinitialiserSession(bool PartenaireRelance)
+{
+    ProchainSeqEnvoi = 0;
+    DernierAckRecu = 0;
+    JournalDeborde = false;
+    ++EpochEnvoi;
+    if (PartenaireRelance)
+    {
+        DernierSeqApplique = 0;
+        DernierAckEnvoye = 0;
+        EpochHoteVu = 0;
+        EpochClientVu = 0;
+    }
+    ReinitialiserFlux();
+    ReinitialiserEtat();
+    EpochHistoire = FaitFoi() ? (std::max)(1u, EpochHistoire) + 1u : 0u;
     StoryEpochHud = EpochHistoire;
 }
 
+// Changement de monde. Les numéros du flux client -> hôte restent monotones : l'hôte ne les remet pas à zéro de son
+// côté (il ignorerait sinon les intentions du client, dont les numéros repartiraient de 1). Le flux hôte -> client,
+// lui, repart de 1 avec le nouvel epoch de l'hôte, que le client adopte.
 void ReinitialiserMonde()
 {
-    if (FaitFoi() && MondeHistoire != 0)
-        ++EpochHistoire;
+    if (FaitFoi())
+    {
+        if (MondeHistoire != 0)
+            ++EpochHistoire;
+        ProchainSeqEnvoi = 0;
+        DernierAckRecu = 0;
+    }
+    else
+        EpochHistoire = 0;  // adopté de nouveau au prochain paquet de l'hôte (même epoch : numéros reçus conservés)
     StoryEpochHud = EpochHistoire;
     HostSectionHud[0] = '\0';
     HoteCutsceneVue = false;
@@ -426,14 +465,14 @@ void ReinitialiserMonde()
     ListeMatinees.clear();
     ListeSeqEvts.clear();
     ListeAirlocks.clear();
-    EtatHoteRecu.clear();
     DernierStreamEnvoyeClient.clear();
     DernierMatineeApplique.clear();
     DernierInventaire = -100;
     ElizabethHoteVue = -1;
     ElizabethLocaleVue = -1;
     DernierGameplaySection.clear();
-    ReinitialiserSession();
+    ReinitialiserFlux();
+    ReinitialiserEtat();
 }
 
 inline uint8_t PackDoorState(uintptr_t D)
@@ -487,7 +526,17 @@ void AjouterEvenementSortant(uint8_t Genre, uint8_t U8, uint16_t U16, int32_t I3
         AntiRebondEvenement[Cle] = Maintenant;
     }
     if (JournalEnvoi.size() >= 256)
+    {
+        // Le partenaire n'acquitte plus (ailleurs, au menu, coupé) : on abandonne le plus ancien. Le receveur saute
+        // le trou au bout de 2 s (voir SuivreHistoire), sinon tout ce qui suit resterait bloqué chez lui.
+        const uint32_t Abandonne = JournalEnvoi.front().Seq;
         JournalEnvoi.pop_front();
+        if (!JournalDeborde)
+        {
+            JournalDeborde = true;
+            Noter("coop: story: outgoing journal full (partner not acknowledging): dropping event %u\n", Abandonne);
+        }
+    }
     EntreeEvenement E{};
     E.Seq = ++ProchainSeqEnvoi;
     E.Genre = Genre;
@@ -689,6 +738,11 @@ bool VerifierOuRetenirBarriere(uint32_t Id, uint8_t Genre, uintptr_t Obj, uintpt
     else
         BarriereDistPartenaireM = 999.0;
 
+    // Le « prêt » du partenaire ne vaut que pour la porte où il attend : celui d'une ancienne barrière ne doit pas
+    // libérer la nouvelle. Mais s'il attend déjà à cette porte-ci, il reste prêt (sinon on l'oublierait en retenant
+    // la même porte que lui, et la barrière ne se relâcherait plus). À lire avant de modifier Barriere ci-dessous.
+    const bool PartenairePretMemePorte = Barriere.Active && Barriere.Id == Id && Barriere.PartenairePret;
+
     // Hold transition and wait for partner
     Barriere.Active = true;
     Barriere.Id = Id;
@@ -702,8 +756,7 @@ bool VerifierOuRetenirBarriere(uint32_t Id, uint8_t Genre, uintptr_t Obj, uintpt
     Barriere.Label = NomHud.substr(0, 32);
     Barriere.MoiInit = true;
     Barriere.MoiPret = true;
-    if (!Barriere.PartenairePret)
-        Barriere.PartenairePret = false;
+    Barriere.PartenairePret = PartenairePretMemePorte;
     Barriere.Debut = Heure();
 
     BarriereHudActive = true;
@@ -1387,6 +1440,17 @@ void AppliquerEvenement(const EntreeEvenement& E, uintptr_t PC, uintptr_t Pion)
     {
         if (E.ParamU8 == 1)  // partner is waiting at barrier
         {
+            // Nouvelle barrière du partenaire : l'état local d'une ancienne ne vaut plus. Sans cela, « prêt » reste
+            // vrai, la barrière est relâchée tout de suite et l'action de l'ancienne porte est rejouée.
+            if (!Barriere.Active || Barriere.Id != E.IdCible)
+            {
+                Barriere.MoiInit = false;
+                Barriere.MoiPret = false;
+                Barriere.Obj = 0;
+                Barriere.ObjIdx = -1;
+                Barriere.ActionArg = 0;
+                Barriere.ActionIdx = -1;
+            }
             Barriere.Active = true;
             Barriere.Id = E.IdCible;
             Barriere.Genre = static_cast<uint8_t>(E.ParamU16 & 0xFF);
@@ -1929,7 +1993,8 @@ void EnvoyerFiable(double Maintenant)
     DernierAckEnvoye = DernierSeqApplique;
 
     PaquetHistoire P{MagiqueHistoire, VersionPaquet, static_cast<uint32_t>(Moi), Empreinte(NomDuMonde()),
-                     SessionPartenaire, EpochHistoire, DernierSeqApplique, static_cast<uint8_t>(FaitFoi() ? 0 : 1), 0, {}};
+                     SessionPartenaire, FaitFoi() ? EpochHistoire : EpochEnvoi, DernierSeqApplique,
+                     static_cast<uint8_t>(FaitFoi() ? 0 : 1), 0, {}};
     for (const auto& E : JournalEnvoi)
     {
         if (E.Seq <= DernierAckRecu)
@@ -2005,27 +2070,50 @@ void TraiterPaquetHistoire(const void* Donnees, int N)
         P.SessionPartenaire != MaSession || P.Monde != Empreinte(NomDuMonde()))
         return;
 
-    if (!FaitFoi())
+    if (FaitFoi())
     {
-        if (P.Epoch > EpochHistoire)
+        // Flux client -> hôte : le client envoie son propre epoch, changé quand il recommence sa numérotation
+        // (réseau relancé depuis son menu). Sans cela, ses intentions resteraient ignorées (numéros trop petits).
+        if (P.EstIntent && P.Epoch != EpochClientVu)
         {
-            EpochHistoire = P.Epoch;
-            StoryEpochHud = EpochHistoire;
-            EtatHoteRecu.clear();
+            EpochClientVu = P.Epoch;
             AttenteRecus.clear();
             DernierSeqApplique = 0;
             DernierAckEnvoye = 0;
+            Noter("coop: story: client stream restarted (epoch %u)\n", P.Epoch);
+        }
+    }
+    else
+    {
+        if (P.Epoch > EpochHistoire)
+        {
+            // L'hôte ne recommence sa numérotation qu'avec un nouvel epoch. Réadopter le même (après notre propre
+            // changement de monde) ne doit pas faire repartir les numéros reçus de zéro : on garderait un trou.
+            const bool NouvelEpoch = P.Epoch != EpochHoteVu;
+            EpochHistoire = P.Epoch;
+            EpochHoteVu = P.Epoch;
+            StoryEpochHud = EpochHistoire;
+            EtatHoteRecu.clear();
+            AttenteRecus.clear();
+            if (NouvelEpoch)
+            {
+                DernierSeqApplique = 0;
+                DernierAckEnvoye = 0;
+            }
             Noter("coop: story: adopted Host Epoch %u\n", EpochHistoire);
         }
         else if (P.Epoch < EpochHistoire)
             return;  // drop stale packet from previous epoch
     }
 
-    if (P.AckSeq > DernierAckRecu)
+    // Un acquittement ne peut pas dépasser ce qu'on a envoyé : après une remise à zéro, l'ancien acquittement du
+    // partenaire (encore en vol) ne doit pas faire croire que nos nouveaux événements sont déjà reçus.
+    if (P.AckSeq > DernierAckRecu && P.AckSeq <= ProchainSeqEnvoi)
     {
         DernierAckRecu = P.AckSeq;
         while (!JournalEnvoi.empty() && JournalEnvoi.front().Seq <= DernierAckRecu)
             JournalEnvoi.pop_front();
+        JournalDeborde = false;
     }
 
     for (int K = 0; K < P.Nombre; ++K)
@@ -2049,12 +2137,19 @@ void TraiterPaquetEtatMonde(const void* Donnees, int N)
 
     if (P.Epoch > EpochHistoire)
     {
+        // Même règle que pour les événements : seul un epoch vraiment nouveau (hôte qui a recommencé sa
+        // numérotation) remet à zéro les numéros reçus.
+        const bool NouvelEpoch = P.Epoch != EpochHoteVu;
         EpochHistoire = P.Epoch;
+        EpochHoteVu = P.Epoch;
         StoryEpochHud = EpochHistoire;
         EtatHoteRecu.clear();
         AttenteRecus.clear();
-        DernierSeqApplique = 0;
-        DernierAckEnvoye = 0;
+        if (NouvelEpoch)
+        {
+            DernierSeqApplique = 0;
+            DernierAckEnvoye = 0;
+        }
         Noter("coop: story: state sync adopted Host Epoch %u\n", EpochHistoire);
     }
     else if (P.Epoch < EpochHistoire)
@@ -2282,6 +2377,7 @@ void SuivreHistoire(uintptr_t PC, uintptr_t Pion, double Maintenant)
     InventorierMonde(WI, Maintenant);
 
     // Dépiler les événements ordonnés en attente
+    const uint32_t SeqAvant = DernierSeqApplique;
     while (true)
     {
         const auto It = AttenteRecus.find(DernierSeqApplique + 1);
@@ -2290,6 +2386,22 @@ void SuivreHistoire(uintptr_t PC, uintptr_t Pion, double Maintenant)
         AppliquerEvenement(It->second, PC, Pion);
         AttenteRecus.erase(It);
         ++DernierSeqApplique;
+    }
+    if (AttenteRecus.empty() || DernierSeqApplique != SeqAvant)
+        HeureTrou = 0.0;
+    else if (HeureTrou == 0.0)
+        HeureTrou = Maintenant;  // un numéro manque : on attend (paquet perdu, retransmis d'ici quelques images)
+    else if (Maintenant - HeureTrou >= 2.0)
+    {
+        // Il ne viendra pas (journal de l'envoyeur plein, numérotation repartie d'un seul côté). Sans ce saut, tout
+        // ce qui suit resterait bloqué : on saute le trou et on continue au premier numéro reçu.
+        uint32_t Premier = 0xFFFFFFFFu;
+        for (const auto& Paire : AttenteRecus)
+            Premier = (std::min)(Premier, Paire.first);
+        Noter("coop: story: sequence gap after %u, skipping to %u (%u event(s) lost)\n", DernierSeqApplique, Premier,
+              Premier - DernierSeqApplique - 1);
+        DernierSeqApplique = Premier - 1;
+        HeureTrou = 0.0;
     }
 
     SuivreBarriere(PC, Pion, Maintenant);

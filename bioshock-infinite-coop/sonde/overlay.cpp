@@ -609,7 +609,7 @@ void DessinerInterface()
     ImGui::SetNextWindowSize(ImVec2(430, 0), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(32, 32), ImGuiCond_FirstUseEver);
     bool Ouvert = OverlayOuvert;
-    if (ImGui::Begin("BioShock Infinite Co-op (v0.15)  [F9 / INSERT]", &Ouvert, ImGuiWindowFlags_AlwaysAutoResize))
+    if (ImGui::Begin("BioShock Infinite Co-op (v0.16)  [F9 / INSERT]", &Ouvert, ImGuiWindowFlags_AlwaysAutoResize))
     {
         // Statut rapide
         if (!S.Actif)

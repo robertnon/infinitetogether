@@ -134,6 +134,7 @@ void ChargerTraductions()
 {
     if (!DicoCharge)
     {
+        std::lock_guard<std::mutex> G(VerrouSub);  // le dictionnaire est lu par le fil de rendu (TraduireLigne)
         DicoCharge = true;
         if (ContientThaiDansInt())
         {
@@ -712,7 +713,10 @@ void DessinerSousTitres(ID3D11Device* Dev)
     if (!SrvSub || Cle != CleRendue || BasePx != TailleRendue || ModeSousTitres != ModeRendu)
     {
         std::string SpTh, BodyTh;
-        TraduireLigne(S.TexteEn, S.Speaker, SpTh, BodyTh);
+        {
+            std::lock_guard<std::mutex> G(VerrouSub);  // rempli par le fil du jeu (ChargerTraductions)
+            TraduireLigne(S.TexteEn, S.Speaker, SpTh, BodyTh);
+        }
         const std::wstring WSp = SpTh.empty() ? L"" : Utf8VersUtf16(SpTh + ":");
         const std::wstring WBd = Utf8VersUtf16(BodyTh);
         const std::wstring WEn = (ModeSousTitres == 2 && BodyTh != S.TexteEn) ? Utf8VersUtf16(S.TexteEn) : L"";

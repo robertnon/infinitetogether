@@ -2,6 +2,68 @@
 
 Mod coop pour BioShock Infinite (Steam, build 10404041). Notes d'enquête détaillées : `games/bioshock-infinite/NOTES.md` du dépôt coop-anything.
 
+## Paquets v35 (2026-12-02) : arme de la marionnette, micro-saccades, essai Python
+
+- **Arme de la marionnette : le modèle ne correspondait pas à l'arme tenue (mitrailleuse vue en pistolet).** L'arme
+  envoyée était identifiée par l'empreinte du chemin complet de son archétype (`Arc_XRepeater.Models_ThirdPerson.
+  Repeater_TPModel`), qui dépend de la chaîne d'outers et peut différer d'une copie à l'autre : la recherche chez le
+  partenaire ratait et la marionnette gardait l'arme précédente. Elle est maintenant identifiée par le nom court de
+  l'archétype (`Repeater_TPModel`, `Pistol_TPModel`...), stable des deux côtés ; le balayage indexe aussi les modèles
+  sans drapeau d'archétype et préfère l'archétype à une instance de même nom. Un modèle introuvable est noté dans
+  `coop.log` (`partner weapon model 0x........ not found here`). `VersionPaquet` 34 → 35.
+- **Micro-saccades : écritures disque du journal.** `Noter()` faisait un `fflush` à chaque ligne, depuis le fil du jeu :
+  un appel disque par message. Le vidage est maintenant borné à deux fois par seconde (journal toujours exploitable en
+  cas de plantage, à 0,5 s près). `NomDuMonde()` reconstruisait sa chaîne à chaque appel (empreinte du monde à 30 Hz,
+  `EnLigneActif`...) : elle est mise en cache par monde.
+- **Essai Python du flux d'histoire** : `outils\essai_histoire.py` simule les deux pairs (numéros, acquittements,
+  epochs, journal borné, saut de trou, barrière) sans lancer le jeu, et vérifie que les correctifs sont présents dans
+  les sources. 39 vérifications. `python -I outils\essai_histoire.py`.
+
+## État au 2026-12-02 (paquets v35, version joueurs 0.16)
+
+Ce fichier s'est arrêté aux paquets v27 (2026-11-13) ; le code a continué sans lui. Ce qu'on y lit aujourd'hui :
+
+- **Menu F9 / Inser** (`sonde\overlay.cpp`, Dear ImGui) : hôte (UDP, IP Radmin affichée), client, Steam P2P, nom du joueur,
+  nom et barre de vie du partenaire, barres de vie des ennemis, chiffres de dégâts, réglages en jeu, « Unstick Cutscene ».
+- **Phase A** : pas de pause en ligne (Échap, marchands), pause partagée, HUD.
+- **Phase B** : barrière de groupe aux portes de transition (#5), partage du butin hors soins (#7).
+- **Phase C** : Elizabeth partagée pilotée par l'hôte (#1), vote des choix de dialogue (#4).
+- **Phase D** : monde et histoire sous l'autorité de l'hôte (#3) : portes, serrures, conteneurs, failles, streaming des
+  sous-niveaux, RemoteEvents, intentions du client relayées à l'hôte, epochs.
+- **Sous-titres thaï** (`sonde\subtitles.cpp`, `joueurs\thai_subtitles.tsv`) : capture des sous-titres du jeu et rendu
+  par-dessus (GDI → texture DX11), thaï seul ou thaï + anglais.
+- **Santé indépendante** : plus de dégâts fantômes de l'hôte vers le client (`SanteIndependante`).
+
+Les essais automatiques d'`outils\` sont restés à l'état v27 : aucun ne couvre v28 à v34.
+
+## Relecture du 2026-12-02 : défauts trouvés dans v34, corrigés (non compilé, non essayé en jeu)
+
+Relecture de `sonde\histoire.cpp`, `sonde\subtitles.cpp` et `sonde\overlay.cpp`. **Rien n'a été compilé ni essayé dans le
+jeu** (pas de MSVC ni de copie du jeu sur la machine de la relecture). Les corrections n'ont été vérifiées que par une
+simulation hors jeu des deux flux d'événements et de la barrière (deux copies de `histoire.cpp` reliées entre elles) :
+31 vérifications, 15 échouent sur le code d'avant, 0 après.
+
+- **Barrière de groupe : l'état d'une ancienne barrière déborde sur la suivante.** Le « partenaire prêt » n'était pas
+  remis à faux quand le joueur local retenait une nouvelle porte : elle était relâchée tout de suite. Et quand le
+  partenaire proposait une barrière, l'état local (`MoiPret`, `MoiInit`, objet) restait celui de l'ancienne : la barrière
+  était relâchée sans que le joueur local soit là, et l'action de l'ancienne porte (par ex. l'aérotram précédent) était
+  rejouée. Remis à zéro dans les deux cas — sauf si le partenaire attendait déjà à cette même porte : là, son
+  « prêt » reste acquis, sinon la barrière ne se relâcherait plus.
+- **Flux d'événements fiables bloqué pour de bon.** Les événements sont appliqués dans l'ordre des numéros ; un numéro
+  qui ne vient jamais (journal de l'envoyeur plein quand le partenaire n'acquitte plus, numérotation repartie d'un seul
+  côté) bloquait tout ce qui suit, sans fin. Le receveur saute maintenant le trou au bout de 2 s, et l'envoyeur note
+  une fois le débordement de son journal.
+- **Intentions du client ignorées.** Le client recommençait sa numérotation à chaque changement de monde ; l'hôte, qui
+  ne la remet pas à zéro, ignorait ensuite tout (numéros trop petits). Et après un « Déconnecter / Connecter » du menu,
+  ni l'un ni l'autre ne voyait le redémarrage. Les numéros du flux client → hôte restent maintenant monotones pendant
+  toute la session, chaque côté envoie un epoch de flux que l'autre surveille, et un acquittement plus grand que ce
+  qu'on a envoyé est refusé.
+- **Changement de monde d'un seul côté : plus d'attente.** Le client ne remet plus à zéro les numéros reçus de l'hôte
+  quand c'est lui qui change de monde (seul un epoch vraiment nouveau de l'hôte le fait).
+- **Sous-titres : dictionnaire rempli par le fil du jeu, lu par le fil de rendu** sans verrou. Les deux le prennent
+  maintenant (`VerrouSub`).
+- Titre du menu : v0.15 → v0.16 ; `joueurs\README.txt` : paquets v29 → v34.
+
 ## Où on en est (2026-11-13, paquets v27)
 
 - Le jeu garde le transport réseau d'UE3, mais la réplication des acteurs a été retirée de l'exe (pas de `UActorChannel`, aucun drapeau `CPF_Net`).
