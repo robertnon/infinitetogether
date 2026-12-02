@@ -1,0 +1,10 @@
+LIBRARY d3d11
+EXPORTS
+    D3D11CreateDevice=_Sonde_D3D11CreateDevice@40
+    D3D11CreateDeviceAndSwapChain=_Sonde_D3D11CreateDeviceAndSwapChain@48
+    D3D11CoreCreateDevice=Sonde_D3D11CoreCreateDevice
+    D3D11CoreCreateLayeredDevice=Sonde_D3D11CoreCreateLayeredDevice
+    D3D11CoreGetLayeredDeviceSize=Sonde_D3D11CoreGetLayeredDeviceSize
+    D3D11CoreRegisterLayers=Sonde_D3D11CoreRegisterLayers
+    D3D11CreateDeviceForD3D12=Sonde_D3D11CreateDeviceForD3D12
+    D3D11On12CreateDevice=Sonde_D3D11On12CreateDevice

@@ -1,0 +1,14 @@
+; BioShock Infinite Co-op settings (place next to d3d11.dll inside <game>\Binaries\Win32\coop.ini)
+; Note: You can also configure everything in-game using the F9 / Insert overlay menu.
+[coop]
+; Steam P2P (no port forwarding/VPN needed): enter your friend's SteamID64 on both PCs
+;role=steam
+;friend=76561198000000000
+; Or Radmin VPN / LAN / direct UDP:
+; host: create room; client: connect to host IP
+role=host
+port=7777
+; client only: host IP address or hostname with port
+;host=26.12.34.56:7777
+; optional display name shown above your Booker in-game
+;name=Booker

@@ -1,0 +1,101 @@
+{
+  "_notes": [
+    "Copies de test de BioShock Infinite pour tools/gamepool de coop-anything.",
+    "Gros fichiers en liens durs ; fichiers que le jeu ou bi_sonde écrivent en copies privées.",
+    "-NOHOMEDIR : config et sauvegardes dans la copie, pas dans Documents\\My Games. -AllowMultipleInstances : lu par le jeu au démarrage (FUN_00506e40).",
+    "-coopinstance={i} : la sonde de la copie i ouvre le tube \\\\.\\pipe\\bi_sonde_{i} (sonde/tube_par_copie.h).",
+    "dinput8.dll : garde des fichiers du joueur (sonde/garde_fichiers.cpp), chargé dès le lancement ; journal Binaries/Win32/garde_fichiers.log.",
+    "steam_appid.txt privé (8870) : 480 (Spacewar) est refusé par le DRM Steam de l'exe (« Application load error V:0000065432 »).",
+    "-coopports=7780,7781 : module coop (sonde/coop.cpp), UDP local ; la copie i écoute le i-ème port."
+  ],
+  "name": "BioShock Infinite",
+  "game_dir": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\BioShock Infinite",
+  "instances_root": "%USERPROFILE%\\coop-anything\\local\\instances\\bioshock-infinite",
+  "process_name": "BioShockInfinite.exe",
+  "launch": {
+    "exe": "Binaries/Win32/BioShockInfinite.exe",
+    "args": [
+      "-nomovie",
+      "-windowed",
+      "-ResX=960",
+      "-ResY=540",
+      "-NOHOMEDIR",
+      "-AllowMultipleInstances",
+      "-coopinstance={i}",
+      "-coopports=7780,7781"
+    ],
+    "env": {},
+    "window": "normal",
+    "spawns_game": false,
+    "stagger_s": 5,
+    "child_wait_s": 30,
+    "watch_s": 8
+  },
+  "link": {
+    "modes": [
+      "hardlink"
+    ],
+    "per_instance_files": [
+      "Binaries/Win32/d3d11.dll",
+      "Binaries/Win32/bi_sonde.cfg",
+      "Binaries/Win32/bi_sonde.log",
+      "8870_install.vdf",
+      "XGame/CookedPCConsole_FR/GlobalShaderCache-PC-D3D-SM4.bin",
+      "XGame/CookedPCConsole_FR/GlobalShaderCache-PC-D3D-SM5.bin",
+      "Binaries/Win32/dinput8.dll",
+      "Binaries/Win32/garde_fichiers.log",
+      "Binaries/Win32/steam_appid.txt",
+      "Binaries/Win32/coop.log",
+      "Binaries/Win32/stockage_steam.log",
+      "Binaries/Win32/plantage.log"
+    ],
+    "empty_dirs": [],
+    "per_instance_dirs": [],
+    "root_skip_suffixes": [
+      ".log",
+      ".dmp",
+      ".mdmp"
+    ],
+    "pinned_files": [
+      "Binaries/Win32/BioShockInfinite.exe",
+      "XGame/CookedPCConsole_FR/XCore.xxx",
+      "XGame/Config/DefaultEngine.ini"
+    ]
+  },
+  "config_files": {},
+  "protected_paths": [
+    "%USERPROFILE%\\Documents\\My Games\\BioShock Infinite"
+  ],
+  "ready": {
+    "type": "named_pipe",
+    "name": "\\\\.\\pipe\\bi_sonde_{i}",
+    "timeout_s": 240
+  },
+  "crash": {
+    "logs": [
+      "XGame/Logs/Launch.log",
+      "Binaries/Win32/bi_sonde.log"
+    ],
+    "markers": [
+      "Critical",
+      "appError",
+      "Fatal"
+    ],
+    "wer_match": "BioShockInfinite"
+  },
+  "collect_logs": [
+    "XGame/Logs/*.log",
+    "Binaries/Win32/bi_sonde.log",
+    "Binaries/Win32/garde_fichiers.log",
+    "Binaries/Win32/coop.log"
+  ],
+  "pairs": {
+    "port_base": 7777,
+    "copy_gb": 3.0,
+    "reserve_gb": 2.0,
+    "proto": "udp"
+  },
+  "write_files": {
+    "Binaries/Win32/steam_appid.txt": "8870"
+  }
+}
